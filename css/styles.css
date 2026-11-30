@@ -1520,3 +1520,81 @@ img{max-width:100%;height:auto}
   }
 }
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
+
+.modal-product-visual .modal-photo-button {
+  display: block;
+  position: relative;
+  padding: 0;
+  border: 0;
+  cursor: zoom-in;
+}
+.modal-photo-button span {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  background: var(--paper, #fffaf5);
+  color: var(--wine2, #492035);
+  padding: 8px 14px;
+  border-radius: 24px;
+  font-size: .875rem;
+}
+.product-photo-viewer,
+.unveiling-dialog {
+  color: #32182a;
+  background: #fffaf5;
+  border: 1px solid #ddc7b8;
+  border-radius: 20px;
+}
+.product-photo-viewer::backdrop,
+.unveiling-dialog::backdrop { background: rgb(31 17 27 / 75%); }
+.product-photo-viewer {
+  width: min(960px, calc(100% - 24px));
+  max-width: none;
+  max-height: calc(100dvh - 24px);
+  padding: 12px;
+}
+.product-photo-viewer header {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 12px;
+}
+.product-photo-viewer button {
+  background: #fff;
+  color: #492035;
+  border: 1px solid #7b4e67;
+  border-radius: 8px;
+  min-height: 44px;
+  padding: 0 14px;
+  cursor: pointer;
+}
+.product-photo-stage {
+  height: min(75dvh, 720px);
+  overflow: hidden;
+  background: #f1e7df;
+}
+.product-photo-stage.is-zoomed { cursor: grab; touch-action: none; }
+.product-photo-stage.is-zoomed:active { cursor: grabbing; }
+.product-photo-stage img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.unveiling-dialog {
+  width: min(460px, calc(100% - 24px));
+  padding: clamp(24px, 5vw, 42px);
+  text-align: center;
+  box-shadow: 0 24px 80px rgb(32 13 24 / 32%);
+}
+.unveiling-dialog h2 { font: 600 clamp(1.8rem, 6vw, 2.7rem)/1.12 Lora, serif; margin: 0 0 14px; }
+.unveiling-dialog p { margin: 0 0 16px; }
+.unveiling-dialog .unveiling-code {
+  display: inline-block;
+  border: 1px dashed #9e6883;
+  padding: 9px 16px;
+  font-size: 1.2rem;
+  letter-spacing: .08em;
+  user-select: all;
+}
+.unveiling-dialog .unveiling-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.unveiling-dialog .unveiling-terms { font-size: .875rem; }
+.unveiling-dialog [data-unveiling-status] { display: block; min-height: 1.4em; margin: 8px 0; }
+.checkout-summary-card .launch-discount-row[hidden] { display: none; }
