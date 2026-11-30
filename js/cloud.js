@@ -172,11 +172,9 @@
     }
 
     if (data && data.success === false) {
-      throw new Error(
-        data.error ||
-        data.message ||
-        "Cloud request was not successful."
-      );
+      const error = new Error(data.error || data.message || "Cloud request was not successful.");
+      error.code = data.code;
+      throw error;
     }
 
     return data;
