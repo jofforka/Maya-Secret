@@ -62,16 +62,74 @@ function routeRequest_(request) {
       error: error && error.message ? error.message : String(error),
       stack: error && error.stack ? error.stack : ''
     }));
-    return json_({ success: false, requestId: requestId, error: error && error.message ? error.message : String(error) });
+    return json_({ success: false, requestId: requestId, code: error && error.code || '', error: error && error.message ? error.message : String(error) });
   }
 }
 
 function saveOrder_(raw) {
-  const order = normalizeOrder_(raw || {});
+  const order = normalizeOrder_(validateCheckoutPricing_(raw || {}));
   const saved = upsert_('Orders', order);
   upsertCustomerFromRecord_(saved, 'Product order');
   log_('Order saved', saved.id, saved.customerName || 'Guest', moneyText_(saved.total));
   return json_({ success: true, order: saved });
+}
+
+function checkoutPricingError_(message) {
+  const error = new Error(message);
+  error.code = 'ORDER_PRICING_INVALID';
+  throw error;
+}
+
+function validateCheckoutPricing_(raw) {
+  const code = text_(raw.couponCode).toUpperCase().replace(/\s+/g, '');
+  const hasDiscount = Number(raw.discount || 0) !== 0 || Number(raw.couponPercent || 0) !== 0;
+  if (!code && !hasDiscount) return raw;
+
+  const rates = { MAYA20: 20, GLOW10: 10, SECRET15: 15, SPA20: 20, MAYAVIP25: 25 };
+  if (!Object.prototype.hasOwnProperty.call(rates, code)) {
+    checkoutPricingError_('Enter a valid promo code.');
+  }
+  if (!Array.isArray(raw.items) || !raw.items.length) {
+    checkoutPricingError_('Your order does not contain any products.');
+  }
+
+  const products = new Map(getAll_('Products').map(function (product) {
+    return [recordId_(product), product];
+  }));
+  let subtotalKobo = 0;
+  const items = raw.items.map(function (item) {
+    const product = products.get(text_(item && item.id));
+    const qty = Number(item && (item.qty || item.quantity));
+    const priceKobo = Math.round(Number(product && product.price) * 100);
+    const status = text_(product && product.status).toLowerCase();
+    if (!product || /^(deleted|inactive|hidden|sold[ -]?out|unavailable)$/.test(status) ||
+        !Number.isSafeInteger(qty) || qty < 1 || !Number.isSafeInteger(priceKobo) || priceKobo <= 0) {
+      checkoutPricingError_('A product is unavailable or has an invalid quantity. Review your bag and try again.');
+    }
+    const lineKobo = priceKobo * qty;
+    subtotalKobo += lineKobo;
+    return Object.assign({}, item, { name: product.name, price: priceKobo / 100, qty: qty, quantity: qty, subtotal: lineKobo / 100 });
+  });
+  if (!Number.isSafeInteger(subtotalKobo)) checkoutPricingError_('Review your product quantities and try again.');
+
+  const percent = rates[code];
+  const discountKobo = Math.round(subtotalKobo * percent / 100);
+  const totalKobo = subtotalKobo - discountKobo;
+  const quotedAmounts = [raw.subtotal, raw.discount, raw.total].map(function (value) {
+    return Math.round(Number(value) * 100);
+  });
+  if (quotedAmounts[0] !== subtotalKobo || quotedAmounts[1] !== discountKobo || quotedAmounts[2] !== totalKobo) {
+    checkoutPricingError_('Your promo or product prices have changed. Refresh checkout and review your total.');
+  }
+  return Object.assign({}, raw, {
+    items: items,
+    subtotal: subtotalKobo / 100,
+    couponCode: code,
+    couponPercent: percent,
+    discount: discountKobo / 100,
+    total: totalKobo / 100,
+    grandTotal: totalKobo / 100
+  });
 }
 
 function saveBooking_(raw) {
