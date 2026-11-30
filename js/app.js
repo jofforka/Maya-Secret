@@ -131,6 +131,69 @@ function modalBenefits(p) {
   return byCategory[p.category] || ['Thoughtfully selected by Maya’s Secret', 'Simple to include in your beauty routine', 'Personal guidance available on WhatsApp'];
 }
 
+function openProductPhoto() {
+  const source = document.getElementById('modalMainImage');
+  if (!source) return;
+
+  const viewer = document.createElement('dialog');
+  viewer.className = 'product-photo-viewer';
+  viewer.setAttribute('aria-label', source.alt + ' photo');
+  viewer.innerHTML = `
+    <header><button type="button" data-photo-zoom aria-pressed="false">Zoom in</button>
+      <button type="button" data-photo-close autofocus>Close photo</button></header>
+    <div class="product-photo-stage" tabindex="0" aria-label="Product photo. When zoomed, drag or use arrow keys to pan.">
+      <img alt="" draggable="false">
+    </div>`;
+  const stage = viewer.querySelector('.product-photo-stage');
+  const image = stage.querySelector('img');
+  const zoomButton = viewer.querySelector('[data-photo-zoom]');
+  image.src = source.currentSrc || source.src;
+  image.alt = source.alt;
+  let zoomed = false;
+  let offsetX = 0;
+  let offsetY = 0;
+  let drag = null;
+
+  function move(x, y) {
+    const limitX = stage.clientWidth / 2;
+    const limitY = stage.clientHeight / 2;
+    offsetX = Math.max(-limitX, Math.min(limitX, x));
+    offsetY = Math.max(-limitY, Math.min(limitY, y));
+    image.style.transform = `translate(${offsetX}px, ${offsetY}px) scale(${zoomed ? 2 : 1})`;
+  }
+
+  zoomButton.addEventListener('click', () => {
+    zoomed = !zoomed;
+    stage.classList.toggle('is-zoomed', zoomed);
+    zoomButton.setAttribute('aria-pressed', String(zoomed));
+    zoomButton.textContent = zoomed ? 'Zoom out' : 'Zoom in';
+    move(0, 0);
+  });
+  stage.addEventListener('pointerdown', event => {
+    if (!zoomed || !event.isPrimary || event.button !== 0) return;
+    drag = { id: event.pointerId, x: event.clientX - offsetX, y: event.clientY - offsetY };
+    stage.setPointerCapture(drag.id);
+  });
+  stage.addEventListener('pointermove', event => {
+    if (drag && event.pointerId === drag.id) move(event.clientX - drag.x, event.clientY - drag.y);
+  });
+  stage.addEventListener('lostpointercapture', () => { drag = null; });
+  stage.addEventListener('keydown', event => {
+    const steps = { ArrowLeft: [-32, 0], ArrowRight: [32, 0], ArrowUp: [0, -32], ArrowDown: [0, 32] };
+    const step = steps[event.key];
+    if (!zoomed || !step) return;
+    event.preventDefault();
+    move(offsetX + step[0], offsetY + step[1]);
+  });
+  viewer.addEventListener('keydown', event => {
+    if (event.key === 'Escape') event.stopPropagation();
+  });
+  viewer.querySelector('[data-photo-close]').addEventListener('click', () => viewer.close());
+  viewer.addEventListener('close', () => viewer.remove(), { once: true });
+  document.body.append(viewer);
+  viewer.showModal();
+}
+
 function ensureProductModal() {
   if (document.getElementById('productModal')) return;
   document.body.insertAdjacentHTML('beforeend', `<section class="product-modal" id="productModal" role="dialog" aria-modal="true" aria-labelledby="modalProductName" aria-hidden="true">
@@ -161,7 +224,7 @@ function openProductModal(id) {
   modalQty = 1;
   document.getElementById('modalQty').textContent = '1';
   const images = [activeProduct.image, ...(activeProduct.gallery || [])].filter(Boolean);
-  document.getElementById('modalVisual').innerHTML = images.length ? `<div class="product-art product-photo modal-art"><img id="modalMainImage" src="${esc(images[0])}" alt="${esc(activeProduct.name)}"></div>` : productVisual(activeProduct, 'modal-art');
+  document.getElementById('modalVisual').innerHTML = images.length ? `<button type="button" class="product-art product-photo modal-art modal-photo-button" data-open-product-photo aria-label="Enlarge ${esc(activeProduct.name)} photo"><img id="modalMainImage" src="${esc(images[0])}" alt="${esc(activeProduct.name)}"><span>Enlarge photo</span></button>` : productVisual(activeProduct, 'modal-art');
   const thumbs = document.getElementById('modalThumbs');
   if (thumbs) thumbs.innerHTML = images.length > 1 ? images.map((src,i)=>`<button type="button" class="modal-thumb ${i===0?'active':''}" data-modal-image="${esc(src)}"><img src="${esc(src)}" alt="${esc(activeProduct.name)} view ${i+1}"></button>`).join('') : '';
   document.getElementById('modalCategory').textContent = activeProduct.category;
@@ -211,6 +274,7 @@ document.addEventListener('click', e => {
 
   const view = target.closest('[data-view]');
   if (view) { e.preventDefault(); openProductModal(view.dataset.view); return; }
+  if (target.closest('[data-open-product-photo]')) { openProductPhoto(); return; }
   const thumb = target.closest('[data-modal-image]');
   if (thumb) { e.preventDefault(); const img=document.getElementById('modalMainImage'); if(img) img.src=thumb.dataset.modalImage; document.querySelectorAll('.modal-thumb').forEach(x=>x.classList.remove('active')); thumb.classList.add('active'); return; }
   const addButton = target.closest('[data-add]');
@@ -240,9 +304,7 @@ function renderCheckout() {
   if (content) content.hidden = false;
   list.innerHTML = validItems.map(i => `<article class="checkout-item">${productVisual(i.product, 'checkout-thumb')}<div><p>${esc(i.product.category)}</p><h3>${esc(i.product.name)}</h3><span>${esc(i.product.size || '')}</span><div class="qty"><button data-minus="${esc(i.product.id)}" type="button">−</button><span>${i.qty}</span><button data-plus="${esc(i.product.id)}" type="button">+</button></div></div><strong>${money(i.product.price * i.qty)}</strong><button class="remove" data-remove="${esc(i.product.id)}" type="button" aria-label="Remove ${esc(i.product.name)}">×</button></article>`).join('');
   const subtotal = validItems.reduce((sum, i) => sum + i.product.price * i.qty, 0);
-  const discount = calculateLaunchDiscount(subtotal);
-  document.querySelectorAll('[data-checkout-total]').forEach(el => el.textContent = money(Math.max(0,subtotal-discount)));
-  refreshCheckoutReward();
+  refreshCheckoutReward(subtotal);
 }
 
 let activeLaunchCoupon = null;
@@ -250,24 +312,51 @@ const checkoutForm = document.querySelector('#checkoutForm');
 const couponInput = document.querySelector('#launchCoupon');
 const couponStatus = document.querySelector('[data-coupon-status]');
 function calculateLaunchDiscount(total){ return activeLaunchCoupon ? Math.round(total * activeLaunchCoupon.percent / 100) : 0; }
-function refreshCheckoutReward(){
-  const rawTotal = cart.map(i=>({...i,product:products.find(p=>p.id===i.id)})).filter(i=>i.product).reduce((sum,i)=>sum+i.product.price*i.qty,0);
-  const discount=calculateLaunchDiscount(rawTotal), finalTotal=Math.max(0,rawTotal-discount);
-  document.querySelectorAll('[data-checkout-total]').forEach(el=>el.textContent=money(finalTotal));
-  let row=document.querySelector('[data-launch-discount-row]');
-  if(discount&&!row){row=document.createElement('div');row.className='checkout-summary-row launch-discount-row';row.dataset.launchDiscountRow='';row.innerHTML='<span>Launch reward</span><strong data-launch-discount></strong>';document.querySelector('.checkout-summary-total')?.before(row);}
-  if(row){row.hidden=!discount;const v=row.querySelector('[data-launch-discount]');if(v)v.textContent='− '+money(discount);}
+function refreshCheckoutReward(subtotal = cart.reduce((sum, item) => {
+  const product = products.find(product => product.id === item.id);
+  return sum + (product ? product.price * item.qty : 0);
+}, 0)) {
+  const discount = calculateLaunchDiscount(subtotal);
+  document.querySelectorAll('[data-checkout-subtotal]').forEach(el => el.textContent = money(subtotal));
+  document.querySelectorAll('[data-checkout-total]').forEach(el => el.textContent = money(subtotal - discount));
+  const row = document.querySelector('[data-launch-discount-row]');
+  if (row) {
+    row.hidden = !discount;
+    row.querySelector('[data-launch-discount]').textContent = '− ' + money(discount);
+  }
 }
-document.querySelector('[data-apply-coupon]')?.addEventListener('click',()=>{
-  const code=window.MayaLaunch?.clean(couponInput?.value); const reward=window.MayaLaunch?.find(code);
-  activeLaunchCoupon=reward?{...reward,code}:null;
-  if(couponStatus){couponStatus.classList.toggle('success',!!reward);couponStatus.textContent=reward?`${reward.label} applied.`:'That reward code is not valid.';}
+function applyCheckoutCoupon() {
+  const code = window.MayaLaunch?.clean(couponInput?.value);
+  const reward = window.MayaLaunch?.find(code);
+  activeLaunchCoupon = reward ? { ...reward, code } : null;
+  if (couponStatus) {
+    couponStatus.classList.toggle('success', Boolean(reward));
+    couponStatus.textContent = reward ? `${reward.label} applied.` : 'Enter a valid promo code.';
+  }
   refreshCheckoutReward();
+  return Boolean(reward);
+}
+document.querySelector('[data-apply-coupon]')?.addEventListener('click', applyCheckoutCoupon);
+function clearCheckoutCoupon() {
+  activeLaunchCoupon = null;
+  couponStatus?.classList.remove('success');
+  if (couponStatus) couponStatus.textContent = 'One promo code per order. Delivery is excluded.';
+  refreshCheckoutReward();
+}
+couponInput?.addEventListener('input', clearCheckoutCoupon);
+couponInput?.addEventListener('keydown', event => {
+  if (event.key !== 'Enter') return;
+  event.preventDefault();
+  applyCheckoutCoupon();
 });
 checkoutForm?.addEventListener('submit', async e => {
   e.preventDefault();
   if (!cart.length) { toast('Your bag is empty'); return; }
   if (!checkoutForm.reportValidity()) return;
+  if (couponInput?.value.trim() && !activeLaunchCoupon && !applyCheckoutCoupon()) {
+    couponInput.focus();
+    return;
+  }
 
   const submitButton = checkoutForm.querySelector('[data-checkout-submit]');
   const originalLabel = submitButton?.textContent;
@@ -338,7 +427,7 @@ Order reference: ${order.reference}
 ${lines}
 
 Subtotal: ${money(subtotal)}
-Launch reward: ${discount ? '− ' + money(discount) + ' (' + activeLaunchCoupon.code + ')' : 'None'}
+Launch reward: ${discount ? '− ' + money(discount) + ' (' + order.couponCode + ')' : 'None'}
 Estimated total: ${money(total)}
 
 Customer: ${order.customerName}
@@ -360,6 +449,7 @@ Please confirm availability, final delivery fee and payment details.`;
   cart = [];
   saveCart();
   checkoutForm.reset();
+  clearCheckoutCoupon();
   const success = document.querySelector('[data-checkout-success]');
   const content = document.querySelector('[data-checkout-content]');
   const emptyState = document.querySelector('[data-checkout-empty]');
