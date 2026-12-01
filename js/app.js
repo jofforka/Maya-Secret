@@ -342,6 +342,8 @@ function renderCheckout() {
 }
 
 let activeLaunchCoupon = null;
+let pendingHuntOrder = null;
+const huntCodes = new Set(['GLOW10', 'SECRET15', 'SPA20', 'MAYAVIP25']);
 const checkoutForm = document.querySelector('#checkoutForm');
 const couponInput = document.querySelector('#launchCoupon');
 const couponStatus = document.querySelector('[data-coupon-status]');
@@ -376,7 +378,7 @@ document.querySelector('[data-apply-coupon]')?.addEventListener('click', applyCh
 function clearCheckoutCoupon() {
   activeLaunchCoupon = null;
   couponStatus?.classList.remove('success');
-  if (couponStatus) couponStatus.textContent = 'One promo code per order. Delivery is excluded.';
+  if (couponStatus) couponStatus.textContent = 'One promo code per order. Delivery is excluded. December Hunt offers are limited to one confirmed redemption per WhatsApp number.';
   refreshCheckoutReward();
 }
 couponInput?.addEventListener('input', clearCheckoutCoupon);
@@ -436,6 +438,15 @@ checkoutForm?.addEventListener('submit', async e => {
     createdAt: new Date().toISOString()
   };
 
+  const isHuntOrder = huntCodes.has(order.couponCode);
+  if (isHuntOrder) {
+    const key = JSON.stringify([order.couponCode, order.customer, order.items, order.fulfilment, order.address, order.notes]);
+    if (pendingHuntOrder?.key !== key) {
+      pendingHuntOrder = { key, reference: 'MS-' + crypto.randomUUID() };
+    }
+    order.reference = pendingHuntOrder.reference;
+  }
+
   let savedToCloud = false;
   try {
     const cloud = window.BusinessCloud || window.MayaCloud;
@@ -447,16 +458,22 @@ checkoutForm?.addEventListener('submit', async e => {
         error.code = response.code;
         throw error;
       }
+      if (isHuntOrder && response?.order?.huntRedemption?.state !== 'reserved') {
+        throw new Error('The Hunt reservation could not be verified.');
+      }
       savedToCloud = true;
     } else {
       throw new Error('Cloud order service unavailable');
     }
   } catch (error) {
-    if (error.code === 'ORDER_PRICING_INVALID') {
+    if (isHuntOrder || error.code === 'ORDER_PRICING_INVALID') {
+      if (error.code === 'ORDER_PRICING_INVALID') pendingHuntOrder = null;
       whatsappWindow?.close();
       if (submitButton) { submitButton.disabled = false; submitButton.textContent = originalLabel; }
       if (checkoutAlert) {
-        checkoutAlert.textContent = error.message;
+        checkoutAlert.textContent = error.code === 'ORDER_PRICING_INVALID'
+          ? error.message
+          : 'We could not reserve your Hunt discount. Please retry, or remove the code to order without it.';
         checkoutAlert.hidden = false;
       }
       return;
@@ -497,6 +514,7 @@ Please confirm availability, final delivery fee and payment details.`;
     window.location.href = whatsappUrl;
   }
 
+  pendingHuntOrder = null;
   cart = [];
   saveCart();
   checkoutForm.reset();
