@@ -912,6 +912,11 @@
       return;
     }
 
+    if (type === 'order' && window.MayaAdmin?.huntConfirmationPatch) {
+      patch = window.MayaAdmin.huntConfirmationPatch(record, patch);
+      if (!patch) return;
+    }
+
     const originalText =
       button.textContent.trim();
 
@@ -952,7 +957,7 @@
         );
       }
 
-      Object.assign(record, updatedRecord);
+      Object.assign(record, response?.order || response?.booking || patch);
 
       toast(
         `${

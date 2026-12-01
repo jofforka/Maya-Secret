@@ -1583,40 +1583,35 @@ console.log("STEP 4 - Saving Product:", product);
       hideLoading();
     }
   }
-async function approveOrder(id) {
+  function huntConfirmationPatch(order, patch) {
+    if (!order.huntRedemption || order.huntRedemption.state === 'finalized') return patch;
+    const confirms = /^(approved|confirmed|completed)$/i.test(patch.status || '') ||
+      /^paid$/i.test(patch.paymentStatus || '');
+    if (!confirms) return patch;
+    const phone = window.prompt('Check the actual WhatsApp conversation with the customer, then enter the sender’s mobile number to confirm the Hunt discount.');
+    return phone?.trim() ? { ...patch, verifiedWhatsApp: phone.trim() } : null;
+  }
+
+  Admin.huntConfirmationPatch = huntConfirmationPatch;
+
+  async function updateOrderStatus(id, patch) {
     const order = Admin.state.orders.find(o => o.id === id);
     if (!order) return;
+    const changes = huntConfirmationPatch(order, patch);
+    if (!changes) return;
+    try {
+      await callCloud('updateOrder', { ...order, ...changes });
+      await loadOrders();
+      await loadDashboard();
+    } catch (error) {
+      handleError(error, 'updateOrder');
+    }
+  }
 
-    order.status = "Approved";
+  const approveOrder = id => updateOrderStatus(id, { status: 'Approved' });
+  const markOrderPaid = id => updateOrderStatus(id, { status: 'Completed', paymentStatus: 'Paid' });
+  const cancelOrder = id => updateOrderStatus(id, { status: 'Cancelled' });
 
-    await callCloud("updateOrder", order);
-
-    await loadOrders();
-    await loadDashboard();
-}
-  async function markOrderPaid(id) {
-    const order = Admin.state.orders.find(o => o.id === id);
-    if (!order) return;
-
-    order.paymentStatus = "Paid";
-    order.status = "Completed";
-
-    await callCloud("updateOrder", order);
-
-    await loadOrders();
-    await loadDashboard();
-}
-  async function cancelOrder(id) {
-    const order = Admin.state.orders.find(o => o.id === id);
-    if (!order) return;
-
-    order.status = "Cancelled";
-
-    await callCloud("updateOrder", order);
-
-    await loadOrders();
-    await loadDashboard();
-}
   async function confirmBooking(id) {
     const booking = Admin.state.bookings.find(b => b.id === id);
     if (!booking) return;

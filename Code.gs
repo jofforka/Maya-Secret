@@ -7,10 +7,15 @@
 const MAYA_DB_NAME = 'Maya Secret Business Database';
 const MAYA_VERSION = '7.0.0';
 const MAYA_CACHE_SECONDS = 60;
+const MAYA_HUNT_CODES = ['GLOW10', 'SECRET15', 'SPA20', 'MAYAVIP25'];
+const MAYA_HUNT_CAMPAIGN = 'december-2026';
+const MAYA_HUNT_END = Date.parse('2027-01-01T00:00:00+01:00');
+const MAYA_HUNT_RESERVATION_MS = 24 * 60 * 60 * 1000;
 const MAYA_BACKUP_FOLDER = 'Maya Secret Backups';
 const COLLECTIONS = ['Products', 'Orders', 'Bookings', 'Customers', 'Logs'];
 
 function doGet(e) {
+  if (e && e.parameter && e.parameter.action === 'huntStaff') return huntStaffPage_();
   return routeRequest_((e && e.parameter) || {});
 }
 
@@ -67,11 +72,161 @@ function routeRequest_(request) {
 }
 
 function saveOrder_(raw) {
-  const order = normalizeOrder_(validateCheckoutPricing_(raw || {}));
-  const saved = upsert_('Orders', order);
+  raw = Object.assign({}, raw || {});
+  delete raw.huntRedemption;
+  delete raw.verifiedWhatsApp;
+  const order = normalizeOrder_(validateCheckoutPricing_(raw));
+  const saved = withOrderLock_(function () {
+    const orders = getAll_('Orders', true);
+    const existing = orders.find(function (record) { return recordId_(record) === order.id; });
+    if (existing && existing.huntRedemption) checkoutPricingError_('This order already has a Hunt reservation.');
+    if (MAYA_HUNT_CODES.indexOf(order.couponCode) === -1) return upsertLocked_('Orders', order);
+
+    const now = Date.now();
+    const phone = huntPhone_(order.customerPhone);
+    if (!phone) checkoutPricingError_('Enter a valid WhatsApp mobile number for the Discount Hunt.');
+    const retry = order.reference && orders.find(function (record) {
+      const claim = record.huntRedemption;
+      return record.reference === order.reference && claim && claim.campaign === MAYA_HUNT_CAMPAIGN &&
+        claim.phone === phone && record.couponCode === order.couponCode &&
+        JSON.stringify(record.items.map(huntLineKey_)) === JSON.stringify(order.items.map(huntLineKey_));
+    });
+    if (retry) {
+      if (huntClaimActive_(retry.huntRedemption, now)) return retry;
+      checkoutPricingError_('This checkout attempt has expired. Please try again.');
+    }
+    if (now >= MAYA_HUNT_END) checkoutPricingError_('The December Discount Hunt has ended.');
+    const alreadyClaimed = orders.some(function (record) {
+      const claim = record.huntRedemption;
+      return claim && claim.campaign === MAYA_HUNT_CAMPAIGN && claim.phone === phone && huntClaimActive_(claim, now);
+    });
+    if (alreadyClaimed) checkoutPricingError_('This number already has a December Hunt discount reserved or redeemed.');
+    // The order and its claim are stored as one row while the lock is held.
+    order.id = uniqueId_('MS');
+    order.orderId = order.id;
+    order.status = 'Pending';
+    order.paymentStatus = 'Unpaid';
+    order.huntRedemption = {
+      campaign: MAYA_HUNT_CAMPAIGN, phone: phone, state: 'reserved',
+      expiresAt: new Date(Math.min(now + MAYA_HUNT_RESERVATION_MS, MAYA_HUNT_END)).toISOString()
+    };
+    return upsertLocked_('Orders', order);
+  });
   upsertCustomerFromRecord_(saved, 'Product order');
   log_('Order saved', saved.id, saved.customerName || 'Guest', moneyText_(saved.total));
   return json_({ success: true, order: saved });
+}
+
+function huntLineKey_(item) { return [item.id, item.qty, item.price]; }
+
+function huntPhone_(input) {
+  let phone = text_(input).replace(/[\s().-]/g, '');
+  if (/^0[789]\d{9}$/.test(phone)) phone = '+234' + phone.slice(1);
+  if (/^234[789]\d{9}$/.test(phone)) phone = '+' + phone;
+  return /^\+234[789]\d{9}$/.test(phone) ? phone : '';
+}
+
+function huntClaimActive_(claim, now) {
+  return claim.state === 'finalized' || (claim.state === 'reserved' && Date.parse(claim.expiresAt) > now);
+}
+
+function requireHuntStaff_() {
+  const staff = Session.getActiveUser().getEmail().toLowerCase();
+  const allowed = (PropertiesService.getScriptProperties().getProperty('MAYA_HUNT_STAFF_EMAILS') || '')
+    .toLowerCase().split(',').map(function (email) { return email.trim(); }).filter(Boolean);
+  if (!staff || allowed.indexOf(staff) === -1) checkoutPricingError_('A verified staff account is required for Hunt order changes.');
+  return staff;
+}
+
+function huntStaffPage_() {
+  requireHuntStaff_();
+  return HtmlService.createHtmlOutput(`<!doctype html>
+    <html lang="en"><head><meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>December Hunt orders</title></head><body>
+    <main><h1>December Hunt orders</h1>
+    <p>To confirm a discount, use the sender’s number from the customer’s actual WhatsApp conversation.</p>
+    <form id="huntForm">
+      <p><label>Order reference <input name="reference" required maxlength="100"></label></p>
+      <p><label>WhatsApp sender’s number <input name="phone" type="tel" maxlength="30"></label></p>
+      <button type="submit" value="confirm">Confirm redemption</button>
+      <button type="submit" value="cancel">Cancel order</button>
+    </form><p id="result" role="status"></p></main>
+    <script>
+      const form = document.getElementById('huntForm');
+      const result = document.getElementById('result');
+      form.addEventListener('submit', event => {
+        event.preventDefault();
+        const action = event.submitter.value;
+        if (action === 'cancel' && !confirm('Cancel this order?')) return;
+        if (action === 'confirm' && !form.elements.phone.value.trim()) {
+          result.textContent = 'Enter the sender’s WhatsApp number.';
+          form.elements.phone.focus();
+          return;
+        }
+        const buttons = [...form.querySelectorAll('button')];
+        buttons.forEach(button => { button.disabled = true; });
+        function finish(message) {
+          result.textContent = message;
+          buttons.forEach(button => { button.disabled = false; });
+        }
+        google.script.run
+          .withSuccessHandler(finish)
+          .withFailureHandler(error => finish(error.message || 'Update failed.'))
+          .updateHuntOrderByReference(form.elements.reference.value, form.elements.phone.value, action);
+      });
+    </script></body></html>`).setTitle('December Hunt orders');
+}
+
+function updateHuntOrderByReference(reference, phone, action) {
+  requireHuntStaff_();
+  const ref = text_(reference);
+  if (!ref || (action !== 'confirm' && action !== 'cancel')) checkoutPricingError_('Choose a valid order action.');
+  withOrderLock_(function () {
+    const existing = getAll_('Orders', true).find(function (record) {
+      return record.reference === ref && record.huntRedemption;
+    });
+    if (!existing) checkoutPricingError_('No Hunt order matches this reference.');
+    const patch = { verifiedWhatsApp: phone, status: action === 'confirm' ? 'Approved' : 'Cancelled' };
+    const saved = applyHuntOrderUpdate_(existing, patch, Date.now(), requireHuntStaff_);
+    upsertLocked_('Orders', saved);
+  });
+  return action === 'confirm' ? 'Redemption confirmed.' : 'Order cancelled.';
+}
+
+function applyHuntOrderUpdate_(existing, raw, now, verifyStaff) {
+  const claim = existing.huntRedemption;
+  const status = text_(raw.status || existing.status).toLowerCase();
+  const paid = text_(raw.paymentStatus || existing.paymentStatus).toLowerCase() === 'paid';
+  const confirm = paid || /^(approved|confirmed|completed)$/.test(status);
+  const cancel = /^(cancelled|canceled)$/.test(status);
+  verifyStaff();
+  const updated = Object.assign({}, existing, {
+    status: raw.status || existing.status,
+    paymentStatus: raw.paymentStatus || existing.paymentStatus
+  });
+  if (cancel && claim.state === 'reserved') {
+    updated.huntRedemption = Object.assign({}, claim, { state: 'released' });
+  } else if (confirm && claim.state !== 'finalized') {
+    if (!huntClaimActive_(claim, now)) checkoutPricingError_('The reservation expired or was released. Ask the customer to place a new order.');
+    if (huntPhone_(raw.verifiedWhatsApp) !== claim.phone) {
+      checkoutPricingError_('Enter the matching WhatsApp number from the customer’s actual conversation.');
+    }
+    updated.huntRedemption = Object.assign({}, claim, {
+      state: 'finalized', confirmedAt: new Date(now).toISOString()
+    });
+  }
+  return updated;
+}
+
+function withOrderLock_(operation) {
+  ensureDailyBackup_();
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const result = operation();
+    SpreadsheetApp.flush();
+    return result;
+  } finally { lock.releaseLock(); }
 }
 
 function checkoutPricingError_(message) {
@@ -219,12 +374,25 @@ function saveRecordResponse_(collection, raw, key) {
 
 function updateRecordResponse_(collection, raw, key) {
   if (!raw || !recordId_(raw)) throw new Error('A valid ' + key + ' ID is required.');
-  const existing = findById_(collection, recordId_(raw));
-  if (!existing) throw new Error(capitalize_(key) + ' not found.');
-  const merged = Object.assign({}, existing, raw, { id: recordId_(raw), updatedAt: isoNow_() });
-  if (key === 'order') Object.assign(merged, normalizeOrder_(merged));
-  if (key === 'booking') Object.assign(merged, normalizeBooking_(merged));
-  const saved = upsert_(collection, merged);
+  const saved = key === 'order' ? withOrderLock_(function () {
+    const existing = getAll_('Orders', true).find(function (record) { return recordId_(record) === recordId_(raw); });
+    if (!existing) throw new Error('Order not found.');
+    if (existing.huntRedemption) {
+      return upsertLocked_('Orders', applyHuntOrderUpdate_(existing, raw, Date.now(), requireHuntStaff_));
+    }
+    const changes = Object.assign({}, raw);
+    delete changes.huntRedemption;
+    delete changes.verifiedWhatsApp;
+    if (MAYA_HUNT_CODES.indexOf(text_(changes.couponCode).toUpperCase().replace(/\s+/g, '')) !== -1 &&
+        changes.couponCode !== existing.couponCode) {
+      checkoutPricingError_('Hunt codes must be reserved through checkout.');
+    }
+    return upsertLocked_('Orders', normalizeOrder_(Object.assign({}, existing, changes, { id: existing.id })));
+  }) : (function () {
+    const existing = findById_(collection, recordId_(raw));
+    if (!existing) throw new Error(capitalize_(key) + ' not found.');
+    return upsert_(collection, normalizeBooking_(Object.assign({}, existing, raw, { id: recordId_(raw) })));
+  })();
   upsertCustomerFromRecord_(saved, key === 'order' ? 'Product order' : 'Spa booking');
   log_(capitalize_(key) + ' updated', saved.id, 'Admin', (saved.status || '') + ' / ' + (saved.paymentStatus || ''));
   const response = { success: true };
@@ -446,10 +614,10 @@ function transaction_(record, type, approved, rate) {
   };
 }
 
-function getAll_(collection) {
+function getAll_(collection, fresh) {
   const cache = CacheService.getScriptCache();
   const cacheKey = 'maya:v7:' + collection;
-  const cached = cache.get(cacheKey);
+  const cached = fresh ? null : cache.get(cacheKey);
   if (cached) {
     try { return JSON.parse(cached); } catch (error) { cache.remove(cacheKey); }
   }
@@ -481,24 +649,30 @@ function upsert_(collection, record) {
   const lock = LockService.getScriptLock();
   lock.waitLock(30000);
   try {
-    const sheet = sheet_(collection);
-    const id = recordId_(record) || uniqueId_(collection.slice(0, 3).toUpperCase());
-    record.id = id;
-    const now = isoNow_();
-    record.createdAt = validDateText_(record.createdAt) || now;
-    record.updatedAt = now;
-    const last = sheet.getLastRow();
-    let rowIndex = -1;
-    if (last >= 2) {
-      const ids = sheet.getRange(2, 1, last - 1, 1).getDisplayValues();
-      for (let i = 0; i < ids.length; i++) if (String(ids[i][0]) === String(id)) { rowIndex = i + 2; break; }
-    }
-    const values = [id, JSON.stringify(record), record.createdAt, record.updatedAt];
-    if (rowIndex > 0) sheet.getRange(rowIndex, 1, 1, 4).setValues([values]);
-    else sheet.appendRow(values);
-    invalidateCache_(collection);
-    return record;
+    const result = upsertLocked_(collection, record);
+    SpreadsheetApp.flush();
+    return result;
   } finally { lock.releaseLock(); }
+}
+
+function upsertLocked_(collection, record) {
+  const sheet = sheet_(collection);
+  const id = recordId_(record) || uniqueId_(collection.slice(0, 3).toUpperCase());
+  record.id = id;
+  const now = isoNow_();
+  record.createdAt = validDateText_(record.createdAt) || now;
+  record.updatedAt = now;
+  const last = sheet.getLastRow();
+  let rowIndex = -1;
+  if (last >= 2) {
+    const ids = sheet.getRange(2, 1, last - 1, 1).getDisplayValues();
+    for (let i = 0; i < ids.length; i++) if (String(ids[i][0]) === String(id)) { rowIndex = i + 2; break; }
+  }
+  const values = [id, JSON.stringify(record), record.createdAt, record.updatedAt];
+  if (rowIndex > 0) sheet.getRange(rowIndex, 1, 1, 4).setValues([values]);
+  else sheet.appendRow(values);
+  invalidateCache_(collection);
+  return record;
 }
 
 function removeById_(collection, id) {
