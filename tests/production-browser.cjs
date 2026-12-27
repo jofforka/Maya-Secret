@@ -8,6 +8,7 @@ const run=async()=>{
  const browser=await chromium.launch({headless:true,...(process.env.CHROMIUM_EXECUTABLE?{executablePath:process.env.CHROMIUM_EXECUTABLE}:{})});
  try{
  const page=await browser.newPage({viewport:{width:1280,height:900}});
+ page.on('console',msg=>{if(['warning','error'].includes(msg.type())&&!msg.text().includes('net::ERR'))console.log('browser:',msg.text().slice(0,250));});page.on('pageerror',e=>console.log('pageerror:',e.message));
  let order={id:'synthetic-order',customerName:'Synthetic buyer',status:'Pending',paymentStatus:'Unpaid',total:10000,items:[],createdAt:'2026-12-27T12:00:00Z'},booking={id:'synthetic-booking',customerName:'Synthetic spa guest',status:'Pending',paymentStatus:'Unpaid',total:20000,services:[],createdAt:'2026-12-27T12:00:00Z'};
  const secret='f'.repeat(64),token='synthetic-session-token',protectedCalls=[],updates=[];
  const product={id:'synthetic-lotion',name:'Synthetic Lotion',category:'Face Care',price:10000,status:'available'};
@@ -48,7 +49,7 @@ const run=async()=>{
  assert.equal(await page.evaluate(()=>[...Object.values(localStorage),...Object.values(sessionStorage)].some(v=>String(v).includes('synthetic-session-token'))),false);
  await page.locator('[data-admin-view="spa-bookings"]').click();await page.locator('[data-transaction-action="confirm-booking"]').waitFor({state:'visible'});
  page.on('dialog',d=>d.accept());
- await page.locator('[data-transaction-action="confirm-booking"]').click();await page.waitForFunction(()=>document.querySelector('[data-transaction-row="synthetic-booking"]')?.innerText.includes('Confirmed'));
+ await page.locator('[data-transaction-action="confirm-booking"]').click();try{await page.waitForFunction(()=>document.querySelector('[data-transaction-row="synthetic-booking"]')?.innerText.includes('Confirmed'),{},{timeout:10000});}catch(e){console.log('Synthetic booking confirmation diagnostics:',{updates,booking,protectedCalls,rows:await page.locator('[data-spa-booking-list]').innerText()});throw e;}
  assert.equal(booking.paymentStatus,'Unpaid');assert.equal(updates.find(x=>x.action==='updateBooking').patch.paymentStatus,undefined);
  await page.locator('[data-transaction-action="mark-booking-paid"]').click();await page.waitForFunction(()=>document.querySelector('[data-transaction-row="synthetic-booking"]')?.innerText.includes('Paid'));
  assert.equal(booking.paymentStatus,'Paid');assert.equal(updates.at(-1).patch.paymentVerified,true);
