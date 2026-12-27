@@ -1,0 +1,22 @@
+name: Maya production source checks
+on:
+  pull_request:
+  push:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test tests/*.test.cjs
+      - name: Install isolated browser test dependencies
+        run: |
+          npm install --prefix "$RUNNER_TEMP/maya-browser" playwright@1.51.1 --no-audit --no-fund
+          node "$RUNNER_TEMP/maya-browser/node_modules/playwright/cli.js" install chromium --with-deps
+      - name: Verify synthetic staff and public customer journeys
+        run: PLAYWRIGHT_PATH="$RUNNER_TEMP/maya-browser/node_modules/playwright" node tests/production-browser.cjs

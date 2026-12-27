@@ -69,7 +69,7 @@
 
   function getCommissionRate() {
     return toNumber(
-      getState().settings?.commissionRate || 15
+      getState().settings?.commissionRate ?? 15
     );
   }
 
@@ -83,35 +83,11 @@
     );
   }
 
-  function isPaidOrder(order) {
-    const status = lower(
-      order?.paymentStatus || order?.status
-    );
-
-    return [
-      "paid",
-      "completed",
-      "complete",
-      "successful",
-      "success"
-    ].some(value => status.includes(value));
-  }
-
-  function isApprovedBooking(booking) {
-    const status = lower(
-      booking?.paymentStatus || booking?.status
-    );
-
-    return [
-      "confirmed",
-      "completed",
-      "complete",
-      "paid"
-    ].some(value => status.includes(value));
-  }
-
+  function isPaidOrder(order) {return !isCancelled(order) && String(order?.paymentStatus || "").trim().toLowerCase()==="paid";}
+  function isApprovedBooking(booking) {return isPaidOrder(booking);}
   function isCancelled(record) {
-    return lower(record?.status).includes("cancel");
+    const blocked=/^(cancelled|canceled|refunded|reversed|failed|voided)$/;
+    return blocked.test(String(record?.status||"").trim().toLowerCase())||blocked.test(String(record?.paymentStatus||"").trim().toLowerCase());
   }
 
   function getOrderItemsText(order) {
@@ -204,13 +180,18 @@
             type="button"
             data-transaction-action="approve-order"
             data-record-id="${escapeHtml(id)}"
-            aria-label="Approve and mark order as paid"
+            aria-label="Approve order without marking it paid"
           >
-            Approve paid
+            Approve
           </button>
 
           <button
             type="button"
+            data-transaction-action="mark-order-paid"
+            data-record-id="${escapeHtml(id)}"
+            aria-label="Confirm payment received for order"
+          >Mark paid</button>
+          <button type="button"
             data-transaction-action="pending-order"
             data-record-id="${escapeHtml(id)}"
             aria-label="Move order to pending"
@@ -252,6 +233,11 @@
 
         <button
           type="button"
+          data-transaction-action="mark-booking-paid"
+          data-record-id="${escapeHtml(id)}"
+          aria-label="Confirm payment received for booking"
+        >Mark paid</button>
+        <button type="button"
           data-transaction-action="pending-booking"
           data-record-id="${escapeHtml(id)}"
           aria-label="Move spa booking to pending"
@@ -507,6 +493,7 @@
                     booking.status || "Pending"
                   )}
                 </span>
+                <small>Payment: ${escapeHtml(booking.paymentStatus || "Unpaid")}</small>
               </td>
 
               <td>
@@ -921,7 +908,6 @@
       button.textContent.trim();
 
     const updatedRecord = {
-      ...record,
       ...patch,
       id:
         record.id ||
@@ -1007,22 +993,17 @@
     "approve-order": {
       type: "order",
       confirmation:
-        "Approve this order and mark it as paid?",
-      patch: () => ({
-        status: "Completed",
-        paymentStatus: "Paid",
-        approvedAt: new Date().toISOString(),
-        paidAt: new Date().toISOString()
-      })
+        "Approve this order? This does not confirm payment.",
+      patch: () => ({status:"Approved",approvedAt:new Date().toISOString()})
     },
 
+    "mark-order-paid": {type:"order",confirmation:"Only continue if you have verified receipt of the actual order payment.",patch:()=>({paymentStatus:"Paid",paymentVerified:true})},
     "pending-order": {
       type: "order",
       confirmation:
         "Move this order back to pending?",
       patch: () => ({
         status: "Pending",
-        paymentStatus: "Unpaid",
         approvedAt: ""
       })
     },
@@ -1043,7 +1024,6 @@
         "Confirm this spa booking?",
       patch: () => ({
         status: "Confirmed",
-        paymentStatus: "Paid",
         confirmedAt: new Date().toISOString(),
         approvedAt: new Date().toISOString()
       })
@@ -1055,18 +1035,17 @@
         "Mark this spa booking as completed?",
       patch: () => ({
         status: "Completed",
-        paymentStatus: "Paid",
         completedAt: new Date().toISOString()
       })
     },
 
+    "mark-booking-paid": {type:"booking",confirmation:"Only continue if you have verified receipt of the actual appointment payment.",patch:()=>({paymentStatus:"Paid",paymentVerified:true})},
     "pending-booking": {
       type: "booking",
       confirmation:
         "Move this spa booking back to pending?",
       patch: () => ({
         status: "Pending",
-        paymentStatus: "Unpaid",
         confirmedAt: "",
         approvedAt: ""
       })
