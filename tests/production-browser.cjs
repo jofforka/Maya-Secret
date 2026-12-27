@@ -49,9 +49,9 @@ const run=async()=>{
  assert.equal(await page.evaluate(()=>[...Object.values(localStorage),...Object.values(sessionStorage)].some(v=>String(v).includes('synthetic-session-token'))),false);
  await page.locator('[data-admin-view="spa-bookings"]').click();await page.locator('[data-transaction-action="confirm-booking"]').waitFor({state:'visible'});
  page.on('dialog',d=>d.accept());
- await page.locator('[data-transaction-action="confirm-booking"]').click();try{await page.waitForFunction(()=>document.querySelector('[data-transaction-row="synthetic-booking"]')?.innerText.includes('Confirmed'),{},{timeout:10000});}catch(e){console.log('Synthetic booking confirmation diagnostics:',{updates,booking,protectedCalls,rows:await page.locator('[data-spa-booking-list]').innerText()});throw e;}
+ await page.locator('[data-transaction-action="confirm-booking"]').click();try{await page.waitForFunction(()=>document.querySelector('[data-transaction-row="synthetic-booking"]')?.innerText.toLowerCase().includes('confirmed'),{},{timeout:10000});}catch(e){console.log('Synthetic booking confirmation diagnostics:',{updates,booking,protectedCalls,rows:await page.locator('[data-spa-booking-list]').innerText()});throw e;}
  assert.equal(booking.paymentStatus,'Unpaid');assert.equal(updates.find(x=>x.action==='updateBooking').patch.paymentStatus,undefined);
- await page.locator('[data-transaction-action="mark-booking-paid"]').click();await page.waitForFunction(()=>document.querySelector('[data-transaction-row="synthetic-booking"]')?.innerText.includes('Paid'));
+ await page.locator('[data-transaction-action="mark-booking-paid"]').click();await page.waitForFunction(()=>document.querySelector('[data-transaction-row="synthetic-booking"]')?.innerText.toLowerCase().includes('payment: paid'));
  assert.equal(booking.paymentStatus,'Paid');assert.equal(updates.at(-1).patch.paymentVerified,true);
  await page.locator('[data-admin-view="dashboard"]').click();await page.waitForFunction(()=>document.querySelector('[data-metric="paid-sales"]')?.textContent.includes('20,000'));assert.ok((await page.locator('[data-metric="commission"]').innerText()).includes('3,000'));
  // Smoke the public service routes at representative mobile and desktop sizes.
