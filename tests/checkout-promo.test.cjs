@@ -52,10 +52,12 @@ test('rejects stacked codes, invalid codes, stale quotes, and ineligible lines',
   assert.throws(() => soldOut(quote), { code: 'ORDER_PRICING_INVALID' });
 });
 
-test('accepts an existing reward and preserves orders without promos', () => {
+test('accepts an existing reward and reprices ordinary orders from the catalogue', () => {
   const validate = pricingWith([eligibleProduct]);
   const secretQuote = { ...quote, couponCode: 'SECRET15', discount: 1275.04, total: 7225.21 };
   assert.equal(validate(secretQuote).couponPercent, 15);
   const regularOrder = { items: quote.items, total: 8500.25 };
-  assert.equal(validate(regularOrder), regularOrder);
+  assert.equal(validate(regularOrder).total,8500.25);
+  assert.equal(validate(regularOrder).items[0].price,8500.25);
+  assert.throws(()=>validate({...regularOrder,total:1}),{code:"ORDER_PRICING_INVALID"});
 });

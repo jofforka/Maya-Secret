@@ -8,15 +8,19 @@ const rewards=Object.freeze({
   SPA20:{percent:20,label:'20% secret reward',source:'Spa'},
   MAYAVIP25:{percent:25,label:'25% VIP reward',source:'Contact'}
 });
+const huntEnd=Date.parse('2027-01-01T00:00:00+01:00');
+function isExpired(code){return clean(code)!==unveilingCode && Object.hasOwn(rewards,clean(code)) && Date.now()>=huntEnd;}
 function clean(v){return String(v||'').trim().toUpperCase().replace(/\s+/g,'');}
-window.MayaLaunch=Object.freeze({version:'7.2.0',rewards,find(code){const key=clean(code); return Object.hasOwn(rewards, key) ? rewards[key] : null;},clean});
+window.MayaLaunch=Object.freeze({version:'7.4.0',rewards,huntEnd,isExpired,find(code){const key=clean(code); return Object.hasOwn(rewards, key) && !isExpired(key) ? rewards[key] : null;},clean});
 document.addEventListener('click',function(e){
  const copy=e.target.closest('[data-copy-reward]'); if(!copy)return;
  const code=copy.getAttribute('data-copy-reward');
  navigator.clipboard?.writeText(code).then(()=>{copy.textContent='Code copied';setTimeout(()=>copy.textContent='Copy code',1800)}).catch(()=>{});
 });
 const page = document.body.dataset.page;
-if (['home', 'shop', 'spa', 'training', 'contact', 'checkout'].includes(page) &&
+if (Date.now()>=huntEnd)document.querySelectorAll('[data-copy-reward]').forEach(button=>{if(isExpired(button.getAttribute('data-copy-reward'))){button.disabled=true;button.textContent='December offer ended';}});
+let shown=false;try{shown=Boolean(sessionStorage.getItem('mayaUnveilingShown'));}catch(_){}
+if (['home', 'shop'].includes(page) && !shown &&
     !document.getElementById('mayaUnveilingDialog')) {
   const popup = document.createElement('dialog');
   popup.id = 'mayaUnveilingDialog';
@@ -48,5 +52,6 @@ if (['home', 'shop', 'spa', 'training', 'contact', 'checkout'].includes(page) &&
   });
   document.body.append(popup);
   popup.showModal();
+  try{sessionStorage.setItem("mayaUnveilingShown","1");}catch(_){}
 }
 })();

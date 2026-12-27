@@ -1600,7 +1600,7 @@ console.log("STEP 4 - Saving Product:", product);
     const changes = huntConfirmationPatch(order, patch);
     if (!changes) return;
     try {
-      await callCloud('updateOrder', { ...order, ...changes });
+      await callCloud('updateOrder', { id:order.id, ...changes });
       await loadOrders();
       await loadDashboard();
     } catch (error) {
@@ -1609,16 +1609,14 @@ console.log("STEP 4 - Saving Product:", product);
   }
 
   const approveOrder = id => updateOrderStatus(id, { status: 'Approved' });
-  const markOrderPaid = id => updateOrderStatus(id, { status: 'Completed', paymentStatus: 'Paid' });
+  const markOrderPaid = id => {if(window.confirm('Confirm that payment was actually received for this order?'))return updateOrderStatus(id, { paymentStatus:'Paid', paymentVerified:true });};
   const cancelOrder = id => updateOrderStatus(id, { status: 'Cancelled' });
 
   async function confirmBooking(id) {
     const booking = Admin.state.bookings.find(b => b.id === id);
     if (!booking) return;
 
-    booking.status = "Confirmed";
-
-    await callCloud("updateBooking", booking);
+    await callCloud("updateBooking", {id:booking.id,status:"Confirmed"});
 
     await loadBookings();
     await loadDashboard();
@@ -1627,10 +1625,7 @@ console.log("STEP 4 - Saving Product:", product);
     const booking = Admin.state.bookings.find(b => b.id === id);
     if (!booking) return;
 
-    booking.status = "Completed";
-    booking.paymentStatus = "Paid";
-
-    await callCloud("updateBooking", booking);
+    await callCloud("updateBooking", {id:booking.id,status:"Completed"});
 
     await loadBookings();
     await loadDashboard();
@@ -1639,9 +1634,7 @@ console.log("STEP 4 - Saving Product:", product);
     const booking = Admin.state.bookings.find(b => b.id === id);
     if (!booking) return;
 
-    booking.status = "Cancelled";
-
-    await callCloud("updateBooking", booking);
+    await callCloud("updateBooking", {id:booking.id,status:"Cancelled"});
 
     await loadBookings();
     await loadDashboard();
@@ -2112,6 +2105,7 @@ case "cancel-booking":
   }
 
   async function loadView(viewName) {
+    if(!window.BusinessAuth?.isAuthenticated?.()) return;
     Admin.state.currentView = viewName;
     showAdminView(viewName);
 
@@ -2138,6 +2132,7 @@ case "cancel-booking":
   }
 
   Admin.refresh = async function () {
+    if(!window.BusinessAuth?.isAuthenticated?.()) return Admin.state;
     showLoading("Refreshing admin data...");
 
     try {
@@ -2206,8 +2201,9 @@ case "cancel-booking":
       }
     );
 
+    document.addEventListener("maya:auth:signed-in",()=>Admin.refresh());
     try {
-      await Admin.refresh();
+      if(window.BusinessAuth?.isAuthenticated?.())await Admin.refresh();
 
       emit("admin:ready", {
         version: Admin.version,

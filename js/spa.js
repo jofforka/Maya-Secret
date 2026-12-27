@@ -247,20 +247,6 @@ try {
 
         await BusinessCloud.saveBooking(booking);
 
-        if (typeof BusinessCloud.saveCustomer === "function") {
-  try {
-    await BusinessCloud.saveCustomer({
-      name: booking.customerName,
-      phone: booking.phone,
-      createdAt: booking.createdAt
-    });
-  } catch (customerError) {
-    console.warn(
-      "Booking saved, but customer record was not saved:",
-      customerError
-    );
-  }
-}
 
     }
 

@@ -196,9 +196,13 @@
   async function request(action, options) {
     options = options || {};
 
-    const method = String(options.method || "GET").toUpperCase();
+    let method = String(options.method || "GET").toUpperCase();
     const params = options.params || {};
-    const payload = options.payload || {};
+    const payload = { ...(options.payload || {}) };
+    delete payload.adminToken;
+    const token=window.BusinessAuth?.getToken?.();
+    const publicActions=["health","version","saveOrder","saveBooking","adminLogin"];
+    if(token&&!publicActions.includes(action)){method="POST";payload.adminToken=token;}
 
     if (!action) {
       throw new Error("Cloud action is required.");
@@ -294,6 +298,8 @@
       return Cloud;
     }
   };
+
+  Cloud.authLogin = function(passcode){return request("adminLogin",{method:"POST",payload:{passcode}});};
 
   Cloud.health = function () {
     return request("health", {

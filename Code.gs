@@ -5,7 +5,8 @@
  */
 
 const MAYA_DB_NAME = 'Maya Secret Business Database';
-const MAYA_VERSION = '7.0.0';
+const MAYA_VERSION = '7.4.0-secure';
+const MAYA_ADMIN_SESSION_MS = 60 * 60 * 1000;
 const MAYA_CACHE_SECONDS = 60;
 const MAYA_HUNT_CODES = ['GLOW10', 'SECRET15', 'SPA20', 'MAYAVIP25'];
 const MAYA_HUNT_CAMPAIGN = 'december-2026';
@@ -16,7 +17,7 @@ const COLLECTIONS = ['Products', 'Orders', 'Bookings', 'Customers', 'Logs'];
 
 function doGet(e) {
   if (e && e.parameter && e.parameter.action === 'huntStaff') return huntStaffPage_();
-  return routeRequest_((e && e.parameter) || {});
+  return routeRequest_((e && e.parameter) || {}, 'GET');
 }
 
 function doPost(e) {
@@ -28,20 +29,22 @@ function doPost(e) {
   } catch (error) {
     return json_({ success: false, error: 'Invalid JSON payload.', details: error.message });
   }
-  return routeRequest_(payload);
+  return routeRequest_(payload, 'POST');
 }
 
-function routeRequest_(request) {
+function routeRequest_(request, method) {
   const requestId = uniqueId_('REQ');
   const startedAt = Date.now();
   try {
     request = request && typeof request === 'object' ? request : {};
     const action = String(request.action || 'health').trim();
+    const access = authorizeMayaAction_(request, method);
     console.log(JSON.stringify({ level: 'INFO', event: 'request.start', requestId: requestId, action: action }));
     switch (action) {
-      case 'health': return json_({ success: true, status: 'ok', version: MAYA_VERSION, timestamp: isoNow_() });
+      case 'health': return json_({ success: true, status: 'ok', version: MAYA_VERSION, adminAuth: 'signed-session-v1', timestamp: isoNow_() });
       case 'version': return json_({ success: true, version: MAYA_VERSION });
-      case 'getProducts': return json_({ success: true, products: getAll_('Products') });
+      case 'adminLogin': return json_(adminLogin_(request));
+      case 'getProducts': return json_({ success: true, products: access.admin ? getAll_('Products') : publicProducts_(getAll_('Products')) });
       case 'saveProduct': return saveProductResponse_(request.product || {});
       case 'deleteProduct': return deleteRecordResponse_('Products', request.productId || request.id || (request.product && (request.product.id || request.product.productId)), 'product');
       case 'getOrders': return json_({ success: true, orders: getAll_('Orders') });
@@ -52,7 +55,7 @@ function routeRequest_(request) {
       case 'updateBooking': return updateRecordResponse_('Bookings', request.booking, 'booking');
       case 'getCustomers': return json_({ success: true, customers: getAll_('Customers') });
       case 'saveCustomer': return saveCustomer_(request.customer);
-      case 'getSettings': return json_({ success: true, settings: getSettings_() });
+      case 'getSettings': return json_({ success: true, settings: access.admin ? getSettings_() : publicSettings_(getSettings_()) });
       case 'saveSettings': return saveSettings_(request.settings);
       case 'getDashboard': return json_(dashboard_());
       case 'getReports': return json_(reports_(request.filters || {}));
@@ -71,15 +74,91 @@ function routeRequest_(request) {
   }
 }
 
+
+// A public deployment must never trust a browser-local passcode or session flag.
+// Secret configured by the owner in Apps Script Properties, never the source repository.
+function adminSecret_() {
+  const secret = PropertiesService.getScriptProperties().getProperty('MAYA_ADMIN_SECRET') || '';
+  return /^[a-fA-F0-9]{64}$/.test(secret) ? secret : '';
+}
+function authError_() {
+  const error = new Error('Administrator authentication required.');
+  error.code = 'ADMIN_AUTH_REQUIRED';
+  throw error;
+}
+function safeEqual_(a, b) {
+  a = String(a || ''); b = String(b || '');
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < Math.max(a.length, b.length); i++) diff |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
+  return diff === 0;
+}
+function adminSignature_(value, secret) {
+  return Utilities.base64EncodeWebSafe(Utilities.computeHmacSha256Signature(value, secret)).replace(/=+$/, '');
+}
+function adminLogin_(request) {
+  const secret = adminSecret_();
+  if (!secret || typeof request.passcode !== 'string' || request.passcode.length !== 64 || !safeEqual_(request.passcode, secret)) authError_();
+  const expiresAt = Date.now() + MAYA_ADMIN_SESSION_MS;
+  const payload = expiresAt + '.' + Utilities.getUuid();
+  return {success: true, token: payload + '.' + adminSignature_(payload, secret), expiresAt: expiresAt, version: MAYA_VERSION};
+}
+function validAdminToken_(token) {
+  const secret = adminSecret_();
+  if (!secret || typeof token !== 'string' || token.length > 160) return false;
+  const match = /^(\d{13})\.([a-f0-9-]{36})\.([A-Za-z0-9_-]{43})$/.exec(token);
+  if (!match) return false;
+  const now = Date.now(), expiresAt = Number(match[1]);
+  if (expiresAt <= now || expiresAt > now + MAYA_ADMIN_SESSION_MS) return false;
+  return safeEqual_(match[3], adminSignature_(match[1] + '.' + match[2], secret));
+}
+function authorizeMayaAction_(request, method) {
+  const action = String(request.action || 'health').trim();
+  if (action === 'health' || action === 'version') return {admin: false};
+  if (action === 'adminLogin') { if (method !== 'POST') authError_(); return {admin: false}; }
+  if (action === 'getProducts' || action === 'getSettings') {
+    if (method === 'POST' && request.adminToken) {
+      if (!validAdminToken_(request.adminToken)) authError_();
+      return {admin: true};
+    }
+    return {admin: false};
+  }
+  if (action === 'saveOrder' || action === 'saveBooking') {
+    if (method !== 'POST') authError_();
+    return {admin: false};
+  }
+  // Default deny, including every read of private records and all mutations.
+  if (method !== 'POST' || !validAdminToken_(request.adminToken)) authError_();
+  return {admin: true};
+}
+function publicProducts_(products) {
+  const fields = ['id','productId','name','category','label','price','size','badge','description','desc','summary','use','howToUse','image','imageUrl','photo','gallery','benefits','tone','form','featured','status'];
+  return products.filter(function(p) {
+    return recordId_(p) && !/^(archived|inactive|draft|deleted|unavailable|hidden)$/.test(text_(p.status).toLowerCase());
+  }).map(function(p) {
+    const result = {};
+    fields.forEach(function(k) { if (p[k] !== undefined) result[k] = p[k]; });
+    return result;
+  });
+}
+function publicSettings_(settings) {
+  const result = {};
+  ['announcement','businessName','phone','email','location','currency'].forEach(function(k) {
+    if (settings[k] !== undefined) result[k] = settings[k];
+  });
+  return result;
+}
+
 function saveOrder_(raw) {
   raw = Object.assign({}, raw || {});
   delete raw.huntRedemption;
   delete raw.verifiedWhatsApp;
+  const requestedId = recordId_(raw);
+  raw = publicOrderInput_(raw);
   const order = normalizeOrder_(validateCheckoutPricing_(raw));
   const saved = withOrderLock_(function () {
     const orders = getAll_('Orders', true);
-    const existing = orders.find(function (record) { return recordId_(record) === order.id; });
-    if (existing && existing.huntRedemption) checkoutPricingError_('This order already has a Hunt reservation.');
+    const existing = requestedId && orders.find(function (record) { return recordId_(record) === requestedId; });
+    if (existing) checkoutPricingError_(existing.huntRedemption ? 'This order already has a Hunt reservation.' : 'Existing orders cannot be overwritten through checkout.');
     if (MAYA_HUNT_CODES.indexOf(order.couponCode) === -1) return upsertLocked_('Orders', order);
 
     const now = Date.now();
@@ -117,6 +196,14 @@ function saveOrder_(raw) {
   return json_({ success: true, order: saved });
 }
 
+function publicOrderInput_(raw) {
+  const clean = {};
+  ['reference','customerName','customerPhone','customerEmail','customer','fulfilment','address','notes','items','subtotal','discount','couponCode','couponPercent','total','grandTotal','delivery'].forEach(function(k){if (raw[k] !== undefined) clean[k] = raw[k];});
+  clean.id = uniqueId_('MS'); clean.orderId = clean.id;
+  clean.status = 'Pending'; clean.paymentStatus = 'Unpaid'; clean.source = 'Website checkout';
+  clean.createdAt = isoNow_();
+  return clean;
+}
 function huntLineKey_(item) { return [item.id, item.qty, item.price]; }
 
 function huntPhone_(input) {
@@ -202,7 +289,8 @@ function applyHuntOrderUpdate_(existing, raw, now, verifyStaff) {
   verifyStaff();
   const updated = Object.assign({}, existing, {
     status: raw.status || existing.status,
-    paymentStatus: raw.paymentStatus || existing.paymentStatus
+    paymentStatus: raw.paymentStatus || existing.paymentStatus,
+    paidAt: existing.paidAt || (raw.paidAt && text_(raw.paymentStatus).toLowerCase()==='paid' ? raw.paidAt : undefined)
   });
   if (cancel && claim.state === 'reserved') {
     updated.huntRedemption = Object.assign({}, claim, { state: 'released' });
@@ -238,10 +326,9 @@ function checkoutPricingError_(message) {
 function validateCheckoutPricing_(raw) {
   const code = text_(raw.couponCode).toUpperCase().replace(/\s+/g, '');
   const hasDiscount = Number(raw.discount || 0) !== 0 || Number(raw.couponPercent || 0) !== 0;
-  if (!code && !hasDiscount) return raw;
 
   const rates = { MAYA20: 20, GLOW10: 10, SECRET15: 15, SPA20: 20, MAYAVIP25: 25 };
-  if (!Object.prototype.hasOwnProperty.call(rates, code)) {
+  if ((code || hasDiscount) && !Object.prototype.hasOwnProperty.call(rates, code)) {
     checkoutPricingError_('Enter a valid promo code.');
   }
   if (!Array.isArray(raw.items) || !raw.items.length) {
@@ -257,23 +344,23 @@ function validateCheckoutPricing_(raw) {
     const qty = Number(item && (item.qty || item.quantity));
     const priceKobo = Math.round(Number(product && product.price) * 100);
     const status = text_(product && product.status).toLowerCase();
-    if (!product || /^(deleted|inactive|hidden|sold[ -]?out|unavailable)$/.test(status) ||
+    if (!product || /^(deleted|inactive|hidden|draft|archived|sold[ -]?out|unavailable)$/.test(status) ||
         !Number.isSafeInteger(qty) || qty < 1 || !Number.isSafeInteger(priceKobo) || priceKobo <= 0) {
       checkoutPricingError_('A product is unavailable or has an invalid quantity. Review your bag and try again.');
     }
     const lineKobo = priceKobo * qty;
     subtotalKobo += lineKobo;
-    return Object.assign({}, item, { name: product.name, price: priceKobo / 100, qty: qty, quantity: qty, subtotal: lineKobo / 100 });
+    return {id: recordId_(product), name: product.name, price: priceKobo / 100, qty: qty, quantity: qty, subtotal: lineKobo / 100};
   });
   if (!Number.isSafeInteger(subtotalKobo)) checkoutPricingError_('Review your product quantities and try again.');
 
-  const percent = rates[code];
+  const percent = code ? rates[code] : 0;
   const discountKobo = Math.round(subtotalKobo * percent / 100);
   const totalKobo = subtotalKobo - discountKobo;
   const quotedAmounts = [raw.subtotal, raw.discount, raw.total].map(function (value) {
     return Math.round(Number(value) * 100);
   });
-  if (quotedAmounts[0] !== subtotalKobo || quotedAmounts[1] !== discountKobo || quotedAmounts[2] !== totalKobo) {
+  if ((code && (quotedAmounts[0] !== subtotalKobo || quotedAmounts[1] !== discountKobo)) || quotedAmounts[2] !== totalKobo || (!code && hasDiscount)) {
     checkoutPricingError_('Your promo or product prices have changed. Refresh checkout and review your total.');
   }
   return Object.assign({}, raw, {
@@ -287,8 +374,25 @@ function validateCheckoutPricing_(raw) {
   });
 }
 
+// Exact services and displayed prices; keep spa.html and this catalogue synchronized.
+const MAYA_SPA_SERVICES = {"swedish-massage":{"id":"swedish-massage","name":"Swedish Massage","category":"Massage Therapy","price":20000,"duration":60},"aromatherapy-massage":{"id":"aromatherapy-massage","name":"Aromatherapy Massage","category":"Massage Therapy","price":20000,"duration":60},"cupping-massage":{"id":"cupping-massage","name":"Cupping Massage","category":"Massage Therapy","price":35000,"duration":75},"deep-tissue-massage":{"id":"deep-tissue-massage","name":"Deep Tissue Massage","category":"Massage Therapy","price":35000,"duration":90},"hot-stone-massage":{"id":"hot-stone-massage","name":"Hot Stone Massage","category":"Massage Therapy","price":35000,"duration":90},"bb-glow-facial":{"id":"bb-glow-facial","name":"BB Glow Facial","category":"Facial Treatments","price":35000,"duration":75},"dermaplaning-facial":{"id":"dermaplaning-facial","name":"Dermaplaning Facial","category":"Facial Treatments","price":15000,"duration":45},"ayurvedic-facial":{"id":"ayurvedic-facial","name":"Ayurvedic Facial","category":"Facial Treatments","price":30000,"duration":60},"hydra-facial":{"id":"hydra-facial","name":"Hydra Facial","category":"Facial Treatments","price":20000,"duration":60},"prp-facial":{"id":"prp-facial","name":"PRP Facial","category":"Facial Treatments","price":50000,"duration":90},"brazilian-wax":{"id":"brazilian-wax","name":"Brazilian Wax","category":"Waxing","price":20000,"duration":45},"bikini-wax":{"id":"bikini-wax","name":"Bikini Wax","category":"Waxing","price":15000,"duration":30},"underarm-wax":{"id":"underarm-wax","name":"Underarm Wax","category":"Waxing","price":10000,"duration":20},"leg-wax":{"id":"leg-wax","name":"Leg Wax","category":"Waxing","price":18000,"duration":45},"chin-wax":{"id":"chin-wax","name":"Chin Wax","category":"Waxing","price":10000,"duration":15},"full-body-wax":{"id":"full-body-wax","name":"Full Body Wax","category":"Waxing","price":50000,"duration":120},"glow-body-polish":{"id":"glow-body-polish","name":"Glow Body Polish","category":"Body Treatments","price":35000,"duration":75},"brightening-treatment":{"id":"brightening-treatment","name":"Brightening / Lightening Treatment","category":"Body Treatments","price":40000,"duration":90},"hammam-bath":{"id":"hammam-bath","name":"Hammam Bath","category":"Body Treatments","price":50000,"duration":90},"foot-detox":{"id":"foot-detox","name":"Foot Detox","category":"Wellness & Other","price":20000,"duration":45},"pedicure":{"id":"pedicure","name":"Pedicure","category":"Wellness & Other","price":10000,"duration":45},"tag-removal":{"id":"tag-removal","name":"Tag Removal","category":"Wellness & Other","price":10000,"duration":30},"stretch-marks-treatment":{"id":"stretch-marks-treatment","name":"Stretch Marks Treatment","category":"Wellness & Other","price":35000,"duration":75},"sauna-bath":{"id":"sauna-bath","name":"Sauna Bath","category":"Wellness & Other","price":15000,"duration":30},"o-shot":{"id":"o-shot","name":"O-Shot","category":"Wellness & Other","price":50000,"duration":60}};
+function publicBookingInput_(raw) {
+  raw = raw || {};
+  const requested = raw.services;
+  if (!Array.isArray(requested) || !requested.length || requested.length > Object.keys(MAYA_SPA_SERVICES).length) checkoutPricingError_('Choose a valid spa service.');
+  const ids = requested.map(function(service){return text_(service && service.id);});
+  if (new Set(ids).size !== ids.length || ids.some(function(id){return !Object.prototype.hasOwnProperty.call(MAYA_SPA_SERVICES,id);})) checkoutPricingError_('Review the selected spa services.');
+  const services = ids.map(function(id){return MAYA_SPA_SERVICES[id];});
+  const total = services.reduce(function(sum,x){return sum+x.price;},0);
+  if (Number(raw.total) !== total) checkoutPricingError_('Spa prices have changed. Review the booking total.');
+  const clean = {};
+  ['reference','customerName','customerPhone','phone','customerEmail','customer','bookingDate','bookingTime','notes'].forEach(function(k){if(raw[k]!==undefined)clean[k]=raw[k];});
+  clean.id=uniqueId_('SPA'); clean.bookingId=clean.id; clean.services=services; clean.total=total; clean.duration=services.reduce(function(sum,x){return sum+x.duration;},0);
+  clean.status='Pending'; clean.paymentStatus='Unpaid'; clean.source='Website spa booking'; clean.createdAt=isoNow_();
+  return clean;
+}
 function saveBooking_(raw) {
-  const booking = normalizeBooking_(raw || {});
+  const booking = normalizeBooking_(publicBookingInput_(raw));
   const saved = upsert_('Bookings', booking);
   upsertCustomerFromRecord_(saved, 'Spa booking');
   log_('Spa booking saved', saved.id, saved.customerName || 'Guest', moneyText_(saved.total));
@@ -377,22 +481,23 @@ function updateRecordResponse_(collection, raw, key) {
   const saved = key === 'order' ? withOrderLock_(function () {
     const existing = getAll_('Orders', true).find(function (record) { return recordId_(record) === recordId_(raw); });
     if (!existing) throw new Error('Order not found.');
+    guardPaymentTransition_(existing, raw);
     if (existing.huntRedemption) {
       return upsertLocked_('Orders', applyHuntOrderUpdate_(existing, raw, Date.now(), requireHuntStaff_));
     }
-    const changes = Object.assign({}, raw);
-    delete changes.huntRedemption;
-    delete changes.verifiedWhatsApp;
+    const changes = transactionStatusChanges_(raw);
     if (MAYA_HUNT_CODES.indexOf(text_(changes.couponCode).toUpperCase().replace(/\s+/g, '')) !== -1 &&
         changes.couponCode !== existing.couponCode) {
       checkoutPricingError_('Hunt codes must be reserved through checkout.');
     }
     return upsertLocked_('Orders', normalizeOrder_(Object.assign({}, existing, changes, { id: existing.id })));
-  }) : (function () {
-    const existing = findById_(collection, recordId_(raw));
+  }) : withOrderLock_(function () {
+    const existing = getAll_(collection, true).find(function(record){return recordId_(record) === recordId_(raw);});
     if (!existing) throw new Error(capitalize_(key) + ' not found.');
-    return upsert_(collection, normalizeBooking_(Object.assign({}, existing, raw, { id: recordId_(raw) })));
-  })();
+    guardPaymentTransition_(existing, raw);
+    const changes=transactionStatusChanges_(raw);
+    return upsertLocked_(collection, normalizeBooking_(Object.assign({}, existing, changes, { id: recordId_(raw) })));
+  });
   upsertCustomerFromRecord_(saved, key === 'order' ? 'Product order' : 'Spa booking');
   log_(capitalize_(key) + ' updated', saved.id, 'Admin', (saved.status || '') + ' / ' + (saved.paymentStatus || ''));
   const response = { success: true };
@@ -400,6 +505,21 @@ function updateRecordResponse_(collection, raw, key) {
   return json_(response);
 }
 
+function transactionStatusChanges_(raw){
+  const changes={};
+  ['status','paymentStatus','approvedAt','confirmedAt','completedAt','cancelledAt','paidAt'].forEach(function(k){if(raw[k]!==undefined)changes[k]=raw[k];});
+  return changes;
+}
+function guardPaymentTransition_(existing, changes) {
+  if (changes.paymentStatus === undefined || text_(existing.paymentStatus).toLowerCase() === text_(changes.paymentStatus).toLowerCase()) return;
+  const prior = text_(existing.paymentStatus).toLowerCase(), next = text_(changes.paymentStatus).toLowerCase();
+  if (next === 'paid' && (changes.paymentVerified !== true || isCancelled_(Object.assign({},existing,changes)))) throw new Error('Confirm actual payment receipt separately for an active transaction.');
+  if (prior === 'paid' && next !== 'paid') throw new Error('Paid records require a separate reviewed refund or adjustment process.');
+  if (next === 'paid') {
+    changes.paidAt = isoNow_();
+    changes.paymentVerified = undefined;
+  }
+}
 function deleteRecordResponse_(collection, id, key) {
   if (!id) throw new Error('A valid ' + key + ' ID is required.');
   const removed = removeById_(collection, id);
@@ -550,7 +670,7 @@ function dashboard_() {
   const customers = getAll_('Customers');
   const products = getAll_('Products');
   const settings = getSettings_();
-  const rate = number_(settings.commissionRate || 15);
+  const rate = number_(settings.commissionRate == null ? 15 : settings.commissionRate);
   const paidOrders = orders.filter(isApprovedOrder_);
   const approvedBookings = bookings.filter(isApprovedBooking_);
   const paidRevenue = paidOrders.reduce(sumTotal_, 0) + approvedBookings.reduce(sumTotal_, 0);
@@ -562,6 +682,7 @@ function dashboard_() {
       pendingRevenue: pendingRevenue,
       commission: paidRevenue * rate / 100,
       totalOrders: orders.length,
+      paidOrders: paidOrders.length,
       totalBookings: bookings.length,
       totalCustomers: customers.length,
       totalProducts: products.length
@@ -573,7 +694,7 @@ function dashboard_() {
 
 function reports_(filters) {
   const settings = getSettings_();
-  const rate = number_(settings.commissionRate || 15);
+  const rate = number_(settings.commissionRate == null ? 15 : settings.commissionRate);
   const start = filters.startDate ? new Date(filters.startDate + 'T00:00:00') : null;
   const end = filters.endDate ? new Date(filters.endDate + 'T23:59:59') : null;
   const transactions = [];
@@ -765,9 +886,12 @@ function createBackup_(reason) {
   return { fileId: file.getId(), name: file.getName(), url: file.getUrl() };
 }
 
-function isApprovedOrder_(r) { return /(paid|completed|complete|successful|success)/i.test(String(r.paymentStatus || r.status || '')); }
-function isApprovedBooking_(r) { return /(confirmed|completed|complete|paid)/i.test(String(r.paymentStatus || r.status || '')); }
-function isCancelled_(r) { return /cancel/i.test(String(r.status || '')); }
+function isApprovedOrder_(r) { return !isCancelled_(r) && text_(r.paymentStatus).toLowerCase() === 'paid'; }
+function isApprovedBooking_(r) { return isApprovedOrder_(r); }
+function isCancelled_(r) {
+  const state = text_(r.status).toLowerCase(), payment = text_(r.paymentStatus).toLowerCase();
+  return /^(cancelled|canceled|refunded|reversed|failed|voided)$/.test(state) || /^(cancelled|canceled|refunded|reversed|failed|voided)$/.test(payment);
+}
 function isPendingActive_(r) { return !isCancelled_(r) && !isApprovedOrder_(r) && !isApprovedBooking_(r); }
 function sumTotal_(sum, r) { return sum + number_(r.total || r.grandTotal || r.amount); }
 function recordId_(r) { return text_(r && (r.id || r.orderId || r.bookingId || r.customerId || r.productId)); }

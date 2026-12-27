@@ -60,8 +60,11 @@
 
   async function request(action, payload, method) {
     const endpoint = getEndpoint();
-    const requestPayload = payload || {};
-    const requestMethod = method || "POST";
+    const requestPayload = { ...(payload || {}) };
+    delete requestPayload.adminToken;
+    let requestMethod = method || "POST";
+    const token=window.BusinessAuth?.getToken?.();
+    if(token&&!["health","version","saveOrder","saveBooking","adminLogin"].includes(action)){requestMethod="POST";requestPayload.adminToken=token;}
 
     if (!endpoint) {
       throw new Error(
@@ -104,7 +107,7 @@
           params.toString();
       } else {
         options.headers = {
-          "Content-Type": "application/json"
+          "Content-Type": "text/plain;charset=utf-8"
         };
 
         options.body = JSON.stringify(

@@ -369,7 +369,7 @@ function applyCheckoutCoupon() {
   activeLaunchCoupon = reward ? { ...reward, code } : null;
   if (couponStatus) {
     couponStatus.classList.toggle('success', Boolean(reward));
-    couponStatus.textContent = reward ? `${reward.label} applied.` : 'Enter a valid promo code.';
+    couponStatus.textContent = reward ? `${reward.label} applied.` : window.MayaLaunch?.isExpired(code) ? 'The December Hunt has ended. Clear the code to continue without a discount.' : 'Enter a valid promo code.';
   }
   refreshCheckoutReward();
   return Boolean(reward);
@@ -391,6 +391,7 @@ checkoutForm?.addEventListener('submit', async e => {
   e.preventDefault();
   if (!cart.length) { toast('Your bag is empty'); return; }
   if (!checkoutForm.reportValidity()) return;
+  if(activeLaunchCoupon && window.MayaLaunch?.isExpired(activeLaunchCoupon.code)){applyCheckoutCoupon();couponInput.focus();return;}
   if (couponInput?.value.trim() && !activeLaunchCoupon && !applyCheckoutCoupon()) {
     couponInput.focus();
     return;
